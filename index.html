@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dot Displacement</title>
+  <style>
+    *, *::before, *::after {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      cursor: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    // --- Configuration ---
+    const CONFIG = {
+      dotSpacing: 28,
+      baseRadius: 1.3,
+      maxRadius: 3.5,
+      baseBrightness: 0.18,
+      maxBrightness: 1.0,
+      displacementRadius: 220,
+      displacementStrength: 120,
+      lerpSpeed: 0.09,
+      glowRadius: 2.8,
+      glowAlpha: 0.18,
+      breatheAmplitude: 0.3,
+      breatheSpeed: 0.0008,
+    };
+
+    // --- State ---
+    let dots = [];
+    let mouse = { x: -9999, y: -9999, active: false };
+    let W, H, dpr;
+    let time = 0;
+
+    // --- Dot class ---
+    class Dot {
+      constructor(ox, oy) {
+        this.ox = ox; // original x
+        this.oy = oy; // original y
+        this.x = ox;  // current x
+        this.y = oy;  // current y
+        this.vx = 0;
+        this.vy = 0;
+        this.scale = 0;
+        this.brightness = CONFIG.baseBrightness;
+        // Random phase offset for breathing
+        this.breatheOffset = Math.random() * Math.PI * 2;
+      }
+    }
+
+    // --- Initialize dot grid ---
+    function createGrid() {
+      dots = [];
+      const spacing = CONFIG.dotSpacing;
+      // Offset so dots are centered in viewport
+      const cols = Math.ceil(W / spacing) + 2;
+      const rows = Math.ceil(H / spacing) + 2;
+      const offsetX = (W - (cols - 1) * spacing) / 2;
+      const offsetY = (H - (rows - 1) * spacing) / 2;
+
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const x = offsetX + col * spacing;
+          const y = offsetY + row * spacing;
+          dots.push(new Dot(x, y));
+        }
+      }
+    }
+
+    // --- Resize handler ---
+    function resize() {
+      dpr = window.devicePixelRatio || 1;
+      W = window.innerWidth;
+      H = window.innerHeight;
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      createGrid();
+    }
+
+    // --- Easing helper ---
+    function smoothstep(edge0, edge1, x) {
+      const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    }
+
+    // --- Update loop ---
+    function update() {
+      time++;
+
+      const mx = mouse.x;
+      const my = mouse.y;
+      const dr = CONFIG.displacementRadius;
+      const dr2 = dr * dr;
+      const strength = CONFIG.displacementStrength;
+      const lerp = CONFIG.lerpSpeed;
+      const breatheAmp = CONFIG.breatheAmplitude;
+      const breatheT = time * CONFIG.breatheSpeed;
+
+      for (let i = 0, len = dots.length; i < len; i++) {
+        const dot = dots[i];
+
+        // Target position starts at original
+        let tx = dot.ox;
+        let ty = dot.oy;
+
+        // Breathing animation — subtle position wobble
+        const breathePhase = breatheT + dot.breatheOffset;
+        const breatheX = Math.sin(breathePhase * 1.3) * breatheAmp;
+        const breatheY = Math.cos(breathePhase * 0.9) * breatheAmp;
+        tx += breatheX;
+        ty += breatheY;
+
+        // Displacement from cursor
+        let displacement = 0;
+        if (mouse.active) {
+          const dx = dot.ox - mx;
+          const dy = dot.oy - my;
+          const dist2 = dx * dx + dy * dy;
+
+          if (dist2 < dr2 && dist2 > 0.01) {
+            const dist = Math.sqrt(dist2);
+            const factor = 1 - (dist / dr);
+            // Cubic falloff for smoother edges
+            const power = factor * factor * factor;
+            const push = power * strength;
+
+            tx += (dx / dist) * push;
+            ty += (dy / dist) * push;
+            displacement = factor;
+          }
+        }
+
+        // Lerp current position toward target
+        dot.x += (tx - dot.x) * lerp;
+        dot.y += (ty - dot.y) * lerp;
+
+        // Compute visual properties based on displacement amount
+        const displRatio = mouse.active ? displacement : 0;
+        dot.scale = CONFIG.baseRadius + (CONFIG.maxRadius - CONFIG.baseRadius) * smoothstep(0, 1, displRatio);
+        dot.brightness = CONFIG.baseBrightness + (CONFIG.maxBrightness - CONFIG.baseBrightness) * smoothstep(0, 1, displRatio);
+      }
+    }
+
+    // --- Cursor dot state (smoothly follows mouse) ---
+    let cursorDot = { x: -9999, y: -9999, radius: 0 };
+
+    // --- Render loop ---
+    function render() {
+      ctx.clearRect(0, 0, W, H);
+
+      for (let i = 0, len = dots.length; i < len; i++) {
+        const dot = dots[i];
+        const r = dot.scale;
+        const b = dot.brightness;
+
+        // Skip dots fully off-screen
+        if (dot.x < -10 || dot.x > W + 10 || dot.y < -10 || dot.y > H + 10) continue;
+
+        const gray = Math.round(b * 255);
+
+        // Glow layer for bright dots
+        if (b > 0.35) {
+          const glowSize = r * CONFIG.glowRadius;
+          const glowAlpha = (b - 0.35) * CONFIG.glowAlpha;
+          ctx.beginPath();
+          ctx.arc(dot.x, dot.y, glowSize, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${gray}, ${gray}, ${gray}, ${glowAlpha})`;
+          ctx.fill();
+        }
+
+        // Core dot
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgb(${gray}, ${gray}, ${gray})`;
+        ctx.fill();
+      }
+
+      // --- Central cursor dot ---
+      if (mouse.active) {
+        const targetR = 5;
+        cursorDot.x += (mouse.x - cursorDot.x) * 0.15;
+        cursorDot.y += (mouse.y - cursorDot.y) * 0.15;
+        cursorDot.radius += (targetR - cursorDot.radius) * 0.12;
+
+        // Outer glow
+        const grad = ctx.createRadialGradient(
+          cursorDot.x, cursorDot.y, 0,
+          cursorDot.x, cursorDot.y, cursorDot.radius * 6
+        );
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.25)');
+        grad.addColorStop(0.4, 'rgba(255, 255, 255, 0.06)');
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.beginPath();
+        ctx.arc(cursorDot.x, cursorDot.y, cursorDot.radius * 6, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Core bright dot
+        ctx.beginPath();
+        ctx.arc(cursorDot.x, cursorDot.y, cursorDot.radius, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+      } else {
+        // Shrink away when mouse leaves
+        cursorDot.radius *= 0.9;
+        if (cursorDot.radius > 0.2) {
+          ctx.beginPath();
+          ctx.arc(cursorDot.x, cursorDot.y, cursorDot.radius, 0, Math.PI * 2);
+          ctx.fillStyle = '#fff';
+          ctx.fill();
+        }
+      }
+    }
+
+    // --- Animation frame ---
+    function loop() {
+      update();
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    // --- Event listeners ---
+    window.addEventListener('mousemove', (e) => {
+      mouse.x = e.clientX;
+      mouse.y = e.clientY;
+      mouse.active = true;
+    });
+
+    window.addEventListener('mouseleave', () => {
+      mouse.active = false;
+    });
+
+    // Touch support
+    window.addEventListener('touchstart', (e) => {
+      const touch = e.touches[0];
+      mouse.x = touch.clientX;
+      mouse.y = touch.clientY;
+      mouse.active = true;
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+      const touch = e.touches[0];
+      mouse.x = touch.clientX;
+      mouse.y = touch.clientY;
+      mouse.active = true;
+    }, { passive: true });
+
+    window.addEventListener('touchend', () => {
+      mouse.active = false;
+    });
+
+    // Debounced resize
+    let resizeTimeout;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimeout);
+      resizeTimeout = setTimeout(resize, 100);
+    });
+
+    // --- Initialize ---
+    resize();
+    loop();
+  </script>
+</body>
+</html>
